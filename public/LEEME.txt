@@ -1,0 +1,1 @@
+Aquí van modelos (.glb), texturas, música y SFX. Se acceden como /modelos/archivo.glb
