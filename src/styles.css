@@ -1,6 +1,6 @@
 :root {
   --cyan-neon: #00f0ff;
-  --magenta-neon: #ff0055;
+  --magenta-neon: #ff0008;
   --bg-dark: #07080c;
 }
 
@@ -286,6 +286,83 @@ body {
   display: none;
 }
 
+.scene-song-hint {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 80px);
+  margin: 0;
+  padding: 9px 12px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(15, 18, 28, 0.72);
+  color: #e2e8f0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: clamp(0.55rem, 1.3vw, 0.7rem);
+  letter-spacing: 0.04em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.scene-track-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font: inherit;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.scene-track-button:hover,
+.scene-track-button[aria-pressed='true'] {
+  border-color: var(--cyan-neon);
+  color: var(--cyan-neon);
+}
+
+/* Mantiene los controles del reproductor fuera de pantalla sin desactivar el audio. */
+.scene-music-panel {
+  position: fixed;
+  top: 0;
+  left: -340px;
+  width: 320px;
+  height: 200px;
+  overflow: hidden;
+  opacity: 0.01;
+  pointer-events: none;
+}
+
+.scene-music-panel[hidden] {
+  display: none;
+}
+
+.scene-track-title {
+  display: none;
+}
+
+.scene-music-panel iframe {
+  display: block;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  background: #07080c;
+}
+
+#soundcloud-player {
+  width: 320px;
+  height: 166px;
+}
+
 .hold-enter-control:hover .hold-enter-label {
   color: #168bff;
 }
@@ -317,6 +394,11 @@ body {
 }
 
 @media (max-width: 650px) {
+  .scene-song-hint {
+    font-size: 0.52rem;
+    letter-spacing: 0;
+  }
+
   .card-heading {
     top: 1vh;
   }
@@ -356,7 +438,237 @@ body {
   }
 }
 
-/* Escena 3: pista y barra del clic sostenido (se crean desde main.js) */
+/* Brillos periféricos de la escena 3: no cubren los cascos */
+.duo-glitter-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 18;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.duo-glitter-burst {
+  position: absolute;
+  width: 0;
+  height: 0;
+  mix-blend-mode: screen;
+}
+
+.duo-glitter-burst span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--spark-size);
+  height: var(--spark-size);
+  background: var(--spark-color);
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+  filter: drop-shadow(0 0 8px var(--spark-color)) drop-shadow(0 0 18px var(--spark-color));
+  opacity: 0;
+  animation: duo-glitter-burst 1.6s ease-out var(--spark-delay) forwards;
+}
+
+@keyframes duo-glitter-burst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.1) rotate(0deg);
+  }
+  12% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.7) rotate(25deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--spark-x)), calc(-50% + var(--spark-y))) scale(0.2) rotate(210deg);
+  }
+}
+
+/* Distorsión global: mezcla cromática y deformación temporal del escenario */
+.visual-filter-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+#melt-overlay {
+  position: fixed;
+  inset: -3%;
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    linear-gradient(108deg, transparent 12%, rgba(0, 245, 255, 0.3) 34%, transparent 52%),
+    linear-gradient(252deg, transparent 20%, rgba(255, 0, 170, 0.34) 48%, transparent 74%);
+  background-size: 180% 160%;
+  mix-blend-mode: screen;
+  transform-origin: center;
+}
+
+body.melt-active #melt-overlay {
+  animation: melt-screen 1s ease-in-out both;
+}
+
+body.melt-active #webgl-container canvas {
+  filter: url(#melt-displacement);
+  animation: melt-canvas 1s ease-in-out both;
+  transform-origin: center;
+}
+
+body.melt-held #webgl-container canvas,
+body.disco-mode #webgl-container canvas {
+  filter: url(#melt-displacement) saturate(1.6) contrast(1.08);
+  animation: melt-canvas-loop 1.5s ease-in-out infinite alternate;
+  transform-origin: center;
+}
+
+body.melt-held #melt-overlay,
+body.disco-mode #melt-overlay {
+  animation: melt-overlay-loop 1.8s ease-in-out infinite;
+  opacity: 0.62;
+  backdrop-filter: blur(2px) hue-rotate(0deg) saturate(2.2);
+}
+
+body.disco-mode #melt-overlay {
+  animation-name: disco-overlay-loop;
+  opacity: 0.82;
+}
+
+body.disco-skrillex #webgl-container canvas {
+  filter: url(#melt-displacement) saturate(var(--skr-disco-saturation, 3.2)) contrast(1.4) hue-rotate(var(--skr-disco-hue, 0deg));
+}
+
+body.disco-skrillex #melt-overlay {
+  animation-name: skr-disco-overlay;
+  opacity: 0.9;
+}
+
+body.disco-mode::after {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 61;
+  padding: 8px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  background: rgba(15, 8, 24, 0.72);
+  color: #fff;
+  content: 'MODO DISCO · Q PARA SALIR';
+  font: 700 0.7rem 'JetBrains Mono', monospace;
+  letter-spacing: 0.12em;
+  pointer-events: none;
+  text-shadow: 0 0 12px rgba(255, 66, 220, 0.9);
+  transform: translateX(-50%);
+  animation: disco-badge 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes melt-screen {
+  0% {
+    opacity: 0;
+    backdrop-filter: blur(0) hue-rotate(0deg) saturate(1);
+    transform: scale(1) skew(0);
+    background-position: 0% 50%;
+  }
+  22% {
+    opacity: 0.9;
+    backdrop-filter: blur(4px) hue-rotate(var(--melt-hue)) saturate(2.4) contrast(1.25);
+    transform: scale(1.035) skew(-1.5deg, 0.8deg);
+    background-position: 72% 45%;
+  }
+  56% {
+    opacity: 0.62;
+    backdrop-filter: blur(2px) hue-rotate(var(--melt-hue-reverse)) saturate(2) contrast(1.2);
+    transform: scale(1.02) skew(1.2deg, -0.7deg);
+    background-position: 28% 58%;
+  }
+  100% {
+    opacity: 0;
+    backdrop-filter: blur(0) hue-rotate(0deg) saturate(1);
+    transform: scale(1) skew(0);
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes melt-canvas {
+  0%, 100% {
+    transform: scale(1);
+  }
+  24% {
+    transform: scale(1.035) skewX(-1.4deg);
+  }
+  58% {
+    transform: scale(1.015) skewX(1.1deg);
+  }
+}
+
+@keyframes melt-canvas-loop {
+  0% {
+    transform: scale(1.015) skew(-1.1deg, 0.7deg);
+  }
+  50% {
+    transform: scale(1.04) skew(1.3deg, -0.8deg);
+  }
+  100% {
+    transform: scale(1.02) skew(-0.7deg, -1deg);
+  }
+}
+
+@keyframes melt-overlay-loop {
+  0%, 100% {
+    opacity: 0.38;
+    backdrop-filter: blur(1px) hue-rotate(-35deg) saturate(1.8);
+    transform: scale(1.01) skew(-0.5deg, 0.3deg);
+    background-position: 0% 50%;
+  }
+  50% {
+    opacity: 0.72;
+    backdrop-filter: blur(3px) hue-rotate(70deg) saturate(2.6);
+    transform: scale(1.04) skew(0.8deg, -0.5deg);
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes disco-overlay-loop {
+  0%, 100% {
+    opacity: 0.58;
+    backdrop-filter: blur(2px) hue-rotate(-70deg) saturate(2.2) contrast(1.15);
+    transform: scale(1.025) skew(-0.8deg, 0.7deg);
+    background-position: 0% 50%;
+  }
+
+  50% {
+    opacity: 0.9;
+    backdrop-filter: blur(6px) hue-rotate(160deg) saturate(3) contrast(1.4);
+    transform: scale(1.065) skew(1.2deg, -0.9deg);
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes skr-disco-overlay {
+  0%, 100% {
+    opacity: 0.7;
+    backdrop-filter: blur(3px) hue-rotate(var(--skr-disco-hue, 0deg)) saturate(var(--skr-disco-saturation, 3.2));
+    transform: scale(1.03) skew(-1.5deg, 0.8deg);
+  }
+  50% {
+    opacity: 0.96;
+    backdrop-filter: blur(8px) hue-rotate(calc(var(--skr-disco-hue, 0deg) + 60deg)) saturate(var(--skr-disco-saturation, 3.2));
+    transform: scale(1.08) skew(2deg, -1.5deg);
+  }
+}
+
+@keyframes disco-badge {
+  from {
+    filter: hue-rotate(0deg);
+    scale: 1;
+  }
+  to {
+    filter: hue-rotate(90deg);
+    scale: 1.04;
+  }
+}
+
+/* Escena 3: barra del clic sostenido (se crea desde main.js) */
+
 #duo-hud {
   position: fixed;
   bottom: max(24px, env(safe-area-inset-bottom));
@@ -370,15 +682,6 @@ body {
   translate: -50% 0;
   text-align: center;
   pointer-events: none;
-}
-
-.duo-hint {
-  margin: 0;
-  color: rgba(244, 244, 246, 0.8);
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.68rem;
-  letter-spacing: 0.14em;
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
 }
 
 #duo-hold {

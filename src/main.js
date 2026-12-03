@@ -46,7 +46,10 @@ let isInsideSpace = false;
 let isTransitioning = false;
 let helmetReady = false;
 let duoReady = false;
-let userMuted = false;
+let activeTrack = null;
+let trackPaused = false;
+let soundCloudWidget = null;
+let soundCloudWidgetPromise = null;
 let holdTween = null;
 let holdDownAt = 0;
 let holdDownOnCard = false;
@@ -69,7 +72,21 @@ const skrFit = { w: 27, h: 11 };
 const duoHold = { active: false, t0: 0, x: 0, y: 0, stopRiser: null };
 const aimPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0); // plano al que "apunta" el cursor
 const aimPoint = new THREE.Vector3();
-const duoDrag = { active: false, moved: false, startX: 0 };
+const duoDragPoint = new THREE.Vector3();
+const duoDrag = {
+  active: false,
+  moved: false,
+  mode: null,
+  head: -1,
+  pointerId: null,
+  startX: 0,
+  startY: 0,
+  offsetX: 0,
+  offsetY: 0,
+  lastX: 0,
+  lastY: 0,
+  lastTime: 0
+};
 
 let stage = 1; // 1 = Marshmello · 2 = Daft Punk
 let stageLocked = false; // true mientras ocurre la inversión / el crecimiento
@@ -126,8 +143,32 @@ const dom = {
   backBtn: document.getElementById('back-to-card-btn'),
   audioToggleButton: document.getElementById('audio-toggle-btn'),
   audioIcon: document.getElementById('audio-icon'),
+  marshmelloSongHint: document.getElementById('marshmello-song-hint'),
+  daftPunkSongHint: document.getElementById('daft-punk-song-hint'),
+  skrillexSongHint: document.getElementById('skrillex-song-hint'),
+  musicPanel: document.getElementById('scene-music-panel'),
+  musicTrackTitle: document.getElementById('scene-track-title'),
+  soundCloudPlayer: document.getElementById('soundcloud-player'),
   dropFlash: document.getElementById('drop-flash'),
   sceneWipe: document.getElementById('scene-wipe')
+};
+
+const MARSHMELLO_TRACKS = {
+  1: { title: 'Alone', provider: 'soundcloud', url: 'https://soundcloud.com/marshmellomusic/alone' },
+  2: { title: 'Happier ft. Bastille', provider: 'soundcloud', url: 'https://soundcloud.com/marshmellomusic/happier' },
+  3: { title: 'Silence ft. Khalid', provider: 'soundcloud', url: 'https://soundcloud.com/marshmellomusic/silence' }
+};
+
+const DAFT_PUNK_TRACKS = {
+  1: { title: 'One More Time', provider: 'soundcloud', url: 'https://soundcloud.com/daftpunkofficialmusic/one-more-time-2' },
+  2: { title: 'Get Lucky', provider: 'soundcloud', url: 'https://soundcloud.com/daftpunkofficialmusic/get-lucky' },
+  3: { title: 'Harder, Better, Faster, Stronger', provider: 'soundcloud', url: 'https://soundcloud.com/daftpunkofficialmusic/harder-better-faster-stronger' }
+};
+
+const SKRILLEX_TRACKS = {
+  1: { title: 'Bangarang', provider: 'soundcloud', url: 'https://soundcloud.com/skrillex/skrillex-bangarang-feat-sirah' },
+  2: { title: 'First of the Year (Equinox)', provider: 'soundcloud', url: 'https://soundcloud.com/skrillex/first-of-the-year-equinox' },
+  3: { title: 'Scary Monsters and Nice Sprites', provider: 'soundcloud', url: 'https://soundcloud.com/skrillex/scary-monsters-and-nice' }
 };
 
 const holdFill = dom.holdProgress.querySelector('span');
@@ -150,8 +191,7 @@ gsap.set(dom.spaceUiLayer, { autoAlpha: 0 });
 // Pista + barra de progreso del clic sostenido (escena 3)
 const duoHud = document.createElement('div');
 duoHud.id = 'duo-hud';
-duoHud.innerHTML = `
-  <div id="duo-hold" aria-hidden="true"><span></span></div>`;
+duoHud.innerHTML = '<div id="duo-hold" aria-hidden="true"><span></span></div>';
 document.body.appendChild(duoHud);
 gsap.set(duoHud, { autoAlpha: 0 });
 const duoHoldBar = duoHud.querySelector('#duo-hold');
@@ -186,11 +226,13 @@ class SynthAudioEngine {
     this.ctx = null;
     this.isPlaying = false;
     this.masterGain = null;
+    this.musicGain = null;
     this.filter = null;
     this.stepInterval = null;
     this.step = 0;
     this.t0 = 0;
     this.bpm = CONFIG.bpm;
+    this.cassetteBed = null;
   }
 
   init() {
@@ -203,7 +245,10 @@ class SynthAudioEngine {
     this.filter.type = 'lowpass';
     this.filter.frequency.value = CONFIG.cutoffCard;
     this.filter.Q.value = 4;
-    this.filter.connect(this.masterGain);
+    this.musicGain = this.ctx.createGain();
+    this.musicGain.gain.value = 1;
+    this.filter.connect(this.musicGain);
+    this.musicGain.connect(this.masterGain);
     this.masterGain.connect(this.ctx.destination);
   }
 
@@ -211,6 +256,69 @@ class SynthAudioEngine {
   prime() {
     this.init();
     if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+
+  startCassetteBed() {
+    if (this.cassetteBed) return;
+    this.prime();
+
+    const buffer = this.ctx.createBuffer(1, this.ctx.sampleRate * 2, this.ctx.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i += 1) samples[i] = Math.random() * 2 - 1;
+
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const highpass = this.ctx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 900;
+    const lowpass = this.ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 4800;
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0.018;
+    const lfo = this.ctx.createOscillator();
+    lfo.frequency.value = 0.35;
+    const lfoDepth = this.ctx.createGain();
+    lfoDepth.gain.value = 350;
+
+    source.connect(highpass);
+    highpass.connect(lowpass);
+    lowpass.connect(gain);
+    gain.connect(this.ctx.destination);
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(lowpass.frequency);
+
+    const bed = { source, highpass, lowpass, gain, lfo, lfoDepth };
+    this.cassetteBed = bed;
+    source.onended = () => {
+      source.disconnect();
+      highpass.disconnect();
+      lowpass.disconnect();
+      gain.disconnect();
+      lfo.disconnect();
+      lfoDepth.disconnect();
+      if (this.cassetteBed === bed) this.cassetteBed = null;
+    };
+    source.start();
+    lfo.start();
+  }
+
+  stopCassetteBed() {
+    const bed = this.cassetteBed;
+    if (!bed) return;
+    this.cassetteBed = null;
+    const now = this.ctx.currentTime;
+    bed.gain.gain.cancelScheduledValues(now);
+    bed.gain.gain.setTargetAtTime(0, now, 0.06);
+    bed.source.stop(now + 0.22);
+    bed.lfo.stop(now + 0.22);
+  }
+
+  setMusicMuted(muted) {
+    if (!this.musicGain || !this.ctx) return;
+    this.musicGain.gain.cancelScheduledValues(this.ctx.currentTime);
+    this.musicGain.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.03);
   }
 
   start() {
@@ -496,11 +604,13 @@ class SynthAudioEngine {
 
 const synthAudio = new SynthAudioEngine();
 
-/* ---- Tecla C: el ritmo se va alentando ---- */
+/* ---- Control de ritmo de las escenas musicales ---- */
 const MIN_BPM = 45;
 const MAX_BPM = 230;
 const SCENE_BPM = [100, 128, 123, 140]; // portada, Marshmello, Daft Punk, Skrillex
 const tempoCtl = { bpm: CONFIG.bpm, target: CONFIG.bpm };
+let meltEffectTimer = null;
+let discoModeActive = false;
 
 function slideRhythm(factor) {
   tempoCtl.target = clamp(tempoCtl.target * factor, MIN_BPM, MAX_BPM);
@@ -513,12 +623,45 @@ function slideRhythm(factor) {
   });
 }
 
-function slowRhythm() {
-  // En la escena 4 frena a la mitad la animación acelerada por los clics
-  if (stage === 3) {
-    gsap.to(skrFx, { speed: Math.max(0.15, skrFx.speed * 0.5), duration: 2, ease: 'power2.out', overwrite: true });
+function triggerMeltEffect(mode) {
+  const hue = 90 + Math.random() * 240;
+  document.body.style.setProperty('--melt-hue', `${hue}deg`);
+  document.body.style.setProperty('--melt-hue-reverse', `${hue - 360}deg`);
+  document.body.dataset.meltMode = mode;
+  window.clearTimeout(meltEffectTimer);
+  document.body.classList.remove('melt-active');
+  void document.body.offsetWidth;
+  document.body.classList.add('melt-active');
+  meltEffectTimer = window.setTimeout(() => {
+    document.body.classList.remove('melt-active');
+    delete document.body.dataset.meltMode;
+  }, 1100);
+}
+
+function setHeldDistortion(active) {
+  document.body.classList.toggle('melt-held', active);
+}
+
+function setDiscoMode(active) {
+  discoModeActive = active;
+  document.body.classList.toggle('disco-mode', active);
+  document.body.classList.toggle('disco-skrillex', active && stage === 3);
+  if (!active) {
+    document.body.style.removeProperty('--skr-disco-hue');
+    document.body.style.removeProperty('--skr-disco-saturation');
   }
+  if (active) synthAudio.startCassetteBed();
+  else synthAudio.stopCassetteBed();
+}
+
+function slowRhythm() {
   slideRhythm(0.75);
+  triggerMeltEffect('slow');
+}
+
+function accelerateRhythm() {
+  slideRhythm(1.25);
+  triggerMeltEffect('fast');
 }
 
 function setSceneRhythm(id) {
@@ -531,13 +674,147 @@ function setSceneRhythm(id) {
 
 
 function toggleMute() {
-  if (synthAudio.isPlaying) {
-    userMuted = true;
-    synthAudio.stop();
+  if (!activeTrack) return;
+  trackPaused = !trackPaused;
+  syncActiveTrackPlayback();
+  dom.audioIcon.textContent = trackPaused ? '🔇' : '🔊';
+}
+
+function ensureSoundCloudWidget() {
+  if (soundCloudWidget) return Promise.resolve(soundCloudWidget);
+  if (soundCloudWidgetPromise) return soundCloudWidgetPromise;
+
+  soundCloudWidgetPromise = new Promise((resolve, reject) => {
+    const attachWidget = () => {
+      try {
+        const widget = window.SC.Widget(dom.soundCloudPlayer);
+        soundCloudWidget = widget;
+        widget.bind(window.SC.Widget.Events.READY, () => {
+          if (!activeTrack || activeTrack.provider !== 'soundcloud' || trackPaused) widget.pause();
+          else widget.play();
+        });
+        resolve(widget);
+      } catch (error) {
+        reject(error);
+      }
+    };
+
+    if (window.SC?.Widget) {
+      attachWidget();
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://w.soundcloud.com/player/api.js';
+    script.async = true;
+    script.onload = attachWidget;
+    script.onerror = () => reject(new Error('No se pudo cargar la API del reproductor de SoundCloud.'));
+    document.head.appendChild(script);
+  });
+
+  soundCloudWidgetPromise.catch((error) => {
+    soundCloudWidgetPromise = null;
+    console.error('Error al inicializar el reproductor de SoundCloud:', error);
+  });
+  return soundCloudWidgetPromise;
+}
+
+function syncActiveTrackPlayback() {
+  if (!activeTrack) return;
+  ensureSoundCloudWidget()
+    .then((widget) => {
+      if (activeTrack?.provider !== 'soundcloud') return;
+      if (trackPaused) widget.pause();
+      else widget.play();
+    })
+    .catch((error) => console.error('No se pudo controlar la reproducción de SoundCloud:', error));
+}
+
+function playSceneTrack(key, tracks, targetStage, artist, force = false) {
+  if ((!isInsideSpace && !force) || (isTransitioning && !force) || (stageLocked && !force) || stage !== targetStage) return;
+  const track = tracks[key];
+  if (!track) return;
+
+  activeTrack = track;
+  trackPaused = false;
+  dom.musicTrackTitle.textContent = `${key} · ${artist} — ${track.title}`;
+  dom.musicPanel.hidden = false;
+  dom.audioIcon.textContent = '🔊';
+  const activeHint = stage === 1
+    ? dom.marshmelloSongHint
+    : stage === 2
+      ? dom.daftPunkSongHint
+      : dom.skrillexSongHint;
+  activeHint.querySelectorAll('.scene-track-button').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.track === String(key)));
+  });
+
+  if (soundCloudWidget) {
+    soundCloudWidget.load(track.url, {
+      auto_play: true,
+      visual: false,
+      hide_related: true,
+      show_comments: false,
+      show_user: false,
+      show_reposts: false,
+      show_teaser: false
+    });
   } else {
-    userMuted = false;
-    synthAudio.start();
+    const params = new URLSearchParams({
+      url: track.url,
+      auto_play: 'true',
+      visual: 'false',
+      hide_related: 'true',
+      show_comments: 'false',
+      show_user: 'false',
+      show_reposts: 'false',
+      show_teaser: 'false'
+    });
+    dom.soundCloudPlayer.src = `https://w.soundcloud.com/player/?${params}`;
+    ensureSoundCloudWidget();
   }
+}
+
+function playMarshmelloTrack(key, force = false) {
+  playSceneTrack(key, MARSHMELLO_TRACKS, 1, 'Marshmello', force);
+}
+
+function playDaftPunkTrack(key, force = false) {
+  playSceneTrack(key, DAFT_PUNK_TRACKS, 2, 'Daft Punk', force);
+}
+
+function playSkrillexTrack(key, force = false) {
+  playSceneTrack(key, SKRILLEX_TRACKS, 3, 'Skrillex', force);
+}
+
+function selectSceneTrack(key) {
+  if (!isInsideSpace || isTransitioning || stageLocked) return false;
+  if (stage === 1) playMarshmelloTrack(key);
+  else if (stage === 2) playDaftPunkTrack(key);
+  else if (stage === 3) playSkrillexTrack(key);
+  else return false;
+  return true;
+}
+
+dom.spaceUiLayer.addEventListener('click', (event) => {
+  if (!(event.target instanceof Element)) return;
+  const button = event.target.closest('.scene-track-button');
+  if (!button) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectSceneTrack(button.dataset.track);
+});
+
+function stopSceneTrack() {
+  if (activeTrack?.provider === 'soundcloud' && soundCloudWidget) soundCloudWidget.pause();
+  activeTrack = null;
+  trackPaused = false;
+  soundCloudWidget = null;
+  soundCloudWidgetPromise = null;
+  dom.musicPanel.hidden = true;
+  dom.musicTrackTitle.textContent = '';
+  dom.soundCloudPlayer.src = 'about:blank';
+  dom.audioIcon.textContent = '🔇';
 }
 
 dom.audioToggleButton.addEventListener('click', (e) => {
@@ -575,6 +852,71 @@ const DUO = {
   blueLight: new THREE.Color('#1f3bff'),
   redLight: new THREE.Color('#ff1a30')
 };
+const DUO_PALETTES = [
+  { blue: '#0b1fd0', red: '#c2051b', blueDeep: '#040a6a', redDeep: '#620210', mid: '#12042e', blueLight: '#1f3bff', redLight: '#ff1a30' },
+  { blue: '#00c6ff', red: '#ed32ff', blueDeep: '#003c7a', redDeep: '#6e075f', mid: '#170c35', blueLight: '#36e5ff', redLight: '#ff4bed' },
+  { blue: '#ff9d00', red: '#00e6a8', blueDeep: '#713200', redDeep: '#005743', mid: '#241025', blueLight: '#ffc247', redLight: '#31ffd0' },
+  { blue: '#e832ff', red: '#bfff00', blueDeep: '#51006b', redDeep: '#3b5b00', mid: '#180a2c', blueLight: '#fa64ff', redLight: '#d8ff3f' }
+];
+let duoPaletteIndex = 0;
+const duoGlitterLayer = document.createElement('div');
+duoGlitterLayer.className = 'duo-glitter-layer';
+duoGlitterLayer.setAttribute('aria-hidden', 'true');
+document.body.appendChild(duoGlitterLayer);
+
+function spawnDuoGlitter() {
+  const corners = [
+    { left: '6vw', top: '7vh' },
+    { right: '6vw', top: '7vh' },
+    { left: '6vw', bottom: '7vh' },
+    { right: '6vw', bottom: '7vh' }
+  ];
+  corners.forEach((corner, cornerIndex) => {
+    const burst = document.createElement('div');
+    burst.className = 'duo-glitter-burst';
+    Object.assign(burst.style, corner);
+
+    for (let i = 0; i < 24; i += 1) {
+      const sparkle = document.createElement('span');
+      const angle = Math.random() * Math.PI * 2;
+      const distance = 30 + Math.random() * 85;
+      sparkle.style.setProperty('--spark-x', `${Math.cos(angle) * distance}px`);
+      sparkle.style.setProperty('--spark-y', `${Math.sin(angle) * distance}px`);
+      sparkle.style.setProperty('--spark-delay', `${Math.random() * 180}ms`);
+      sparkle.style.setProperty('--spark-size', `${8 + Math.random() * 12}px`);
+      sparkle.style.setProperty('--spark-color', i % 3 === 0
+        ? '#ffffff'
+        : (cornerIndex % 2 ? DUO.red.getStyle() : DUO.blue.getStyle()));
+      burst.appendChild(sparkle);
+    }
+
+    duoGlitterLayer.appendChild(burst);
+    window.setTimeout(() => burst.remove(), 2400);
+  });
+}
+
+function cycleDuoPalette() {
+  if (stage !== 2 || stageLocked) return;
+  duoPaletteIndex = (duoPaletteIndex + 1) % DUO_PALETTES.length;
+  const palette = DUO_PALETTES[duoPaletteIndex];
+  DUO.blue.set(palette.blue);
+  DUO.red.set(palette.red);
+  DUO.blueDeep.set(palette.blueDeep);
+  DUO.redDeep.set(palette.redDeep);
+  DUO.mid.set(palette.mid);
+  DUO.blueLight.set(palette.blueLight);
+  DUO.redLight.set(palette.redLight);
+  goldMat.color.copy(DUO.blue);
+  silverMat.color.copy(DUO.red);
+  lightA.color.copy(DUO.blueLight);
+  lightB.color.copy(DUO.redLight);
+  duoGlowL.material.color.copy(DUO.blue);
+  duoGlowR.material.color.copy(DUO.red);
+  drawDuoBackground(state.bgMix, state.duoDark);
+  duoLastMix = state.bgMix;
+  duoLastDark = state.duoDark;
+  spawnDuoGlitter();
+}
 
 // flip = true intercambia los lados de azul y rojo (lo que reflejan los cascos)
 function makeDuoEnvironment(flip = false) {
@@ -823,6 +1165,103 @@ function loadHelmet() {
  * ------------------------------------------------------------------ */
 const duoHeads = []; // { pivot, holder, baseYaw }
 let duoExtraYaw = MODELS.daftPunk.faceYaw;
+const duoGravity = { active: false, blend: 0 };
+let duoHoveredHead = -1;
+let lastDuoLayout = -1;
+
+function shuffleDuoPositions() {
+  if (stage !== 2 || stageLocked || !duoReady) return;
+
+  const x = duoFit.w * 0.27;
+  const y = duoFit.h * 0.42;
+  const choice = Math.floor(Math.random() * (lastDuoLayout < 0 ? 8 : 7));
+  const layout = lastDuoLayout < 0 ? choice : (choice >= lastDuoLayout ? choice + 1 : choice);
+  lastDuoLayout = layout;
+  const top = { x: (layout & 1) ? x : -x, y };
+  const bottom = { x: (layout & 2) ? x : -x, y: -y };
+  const targets = (layout & 4) ? [bottom, top] : [top, bottom];
+
+  duoHeads.forEach((head, index) => {
+    const target = targets[index];
+    gsap.killTweensOf(head, 'layoutX,layoutY');
+    head.gravityX = 0;
+    head.gravityY = 0;
+    head.gravityVX = 0;
+    head.gravityVY = 0;
+    head.impact = 0;
+    gsap.to(head, {
+      layoutX: target.x - head.homeX,
+      layoutY: target.y,
+      duration: 0.32,
+      ease: 'back.out(1.7)',
+      overwrite: 'auto'
+    });
+  });
+}
+
+function resetDuoGravity() {
+  gsap.killTweensOf(duoGravity);
+  duoGravity.active = false;
+  duoGravity.blend = 0;
+  duoHoveredHead = -1;
+  if (duoDrag.mode === 'gravity') {
+    duoDrag.active = false;
+    duoDrag.moved = false;
+    duoDrag.mode = null;
+    duoDrag.head = -1;
+    duoDrag.pointerId = null;
+  }
+  duoHeads.forEach((head) => {
+    head.gravityX = 0;
+    head.gravityY = 0;
+    head.gravityVX = 0;
+    head.gravityVY = 0;
+    head.impact = 0;
+  });
+}
+
+function toggleDuoGravity() {
+  if (stage !== 2 || stageLocked || !duoReady) return;
+  gsap.killTweensOf(duoGravity);
+  duoGravity.active = !duoGravity.active;
+
+  if (duoGravity.active) {
+    duoGravity.blend = 1;
+    gsap.to(state, { duoZoom: 2.2, duration: 0.55, ease: 'power2.out', overwrite: true });
+    duoHeads.forEach((head) => {
+      head.gravityX = 0;
+      head.gravityY = 0;
+      head.gravityVX = 0;
+      head.gravityVY = 0;
+      head.impact = 0;
+    });
+    return;
+  }
+
+  if (duoDrag.mode === 'gravity') {
+    duoDrag.active = false;
+    duoDrag.moved = false;
+    duoDrag.mode = null;
+    duoDrag.head = -1;
+    duoDrag.pointerId = null;
+    document.body.style.cursor = '';
+  }
+  gsap.to(state, { duoZoom: 1, duration: 1.15, ease: 'power2.inOut', overwrite: true });
+  gsap.to(duoGravity, {
+    blend: 0,
+    duration: 1.15,
+    ease: 'power2.inOut',
+    onComplete: () => {
+      duoHeads.forEach((head) => {
+        head.gravityX = 0;
+        head.gravityY = 0;
+        head.gravityVX = 0;
+        head.gravityVY = 0;
+        head.impact = 0;
+      });
+    }
+  });
+}
 
 function layoutDuo() {
   if (!duoHeads.length) return;
@@ -846,6 +1285,7 @@ function layoutDuo() {
     h.pivot.position.set(x, 0, 0);
     h.fromX = x;
     h.toX = x;
+    h.homeX = x;
     h.p = 0;
     h.pivot.rotation.copy(saved[i].r);
     h.pivot.scale.copy(saved[i].s);
@@ -956,7 +1396,18 @@ function loadDaftPunk() {
         pivot.add(holder);
         duoGroup.add(pivot);
         duoPivots.push(pivot);
-        duoHeads.push({ pivot, holder, baseYaw: h.yaw });
+        duoHeads.push({
+          pivot,
+          holder,
+          baseYaw: h.yaw,
+          gravityX: 0,
+          gravityY: 0,
+          gravityVX: 0,
+          gravityVY: 0,
+          layoutX: 0,
+          layoutY: 0,
+          impact: 0
+        });
       });
 
       layoutDuo();
@@ -975,14 +1426,23 @@ const skrGroup = new THREE.Group();
 skrGroup.visible = false;
 scene.add(skrGroup);
 
-// Cada clic: fondo más verde, todo más rápido y colores nuevos
-const SKR_GREEN = new THREE.Color(0x00b83f);
+// Cada clic recorre tonos distintos; el verde queda como uno de varios colores.
+const SKR_BACKGROUND_PALETTE = [0x1769ff, 0x9b32ff, 0xff286f, 0xff9f1c, 0x00b83f, 0x13c8b3];
 const skrFx = { clicks: 0, speed: 1, hue: 0 };
+const skrDragMeshes = [];
+const skrDragRaycaster = new THREE.Raycaster();
+const skrDragNdc = new THREE.Vector2();
+const skrDragPlane = new THREE.Plane();
+const skrDragPoint = new THREE.Vector3();
+const skrDragOffset = new THREE.Vector3();
+const skrDragTarget = new THREE.Vector3();
+let skrDragMesh = null;
+let skrDragPointerId = null;
 
 function skrBoost() {
   skrFx.clicks += 1;
-  const level = Math.min(1, skrFx.clicks / 12);
-  const bg = BG_BLACK.clone().setHex(0x000000).lerp(SKR_GREEN, level);
+  const color = SKR_BACKGROUND_PALETTE[(skrFx.clicks - 1) % SKR_BACKGROUND_PALETTE.length];
+  const bg = new THREE.Color(color);
   gsap.to(BG_BLACK, { r: bg.r, g: bg.g, b: bg.b, duration: 0.5, ease: 'power2.out', overwrite: true });
   gsap.to(skrFx, { speed: Math.min(7, skrFx.speed + 0.5), duration: 0.4, ease: 'power2.out', overwrite: true });
   skrGroup.traverse((o) => {
@@ -1034,9 +1494,53 @@ window.addEventListener('contextmenu', (e) => {
 /* ---- Tecla T con el puntero sobre SKRILLEX: explota en partículas ---- */
 let skrBoom = null;
 const skrPointer = new THREE.Vector2(9, 9);
+const skrDragNormal = new THREE.Vector3();
 window.addEventListener('pointermove', (e) => {
   skrPointer.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+  if (!skrDragMesh || (skrDragPointerId !== null && e.pointerId !== skrDragPointerId)) return;
+  skrDragNdc.copy(skrPointer);
+  camera.updateMatrixWorld();
+  skrGroup.updateMatrixWorld(true);
+  skrDragRaycaster.setFromCamera(skrDragNdc, camera);
+  if (!skrDragRaycaster.ray.intersectPlane(skrDragPlane, skrDragPoint)) return;
+
+  skrDragTarget.copy(skrDragPoint).add(skrDragOffset);
+  if (skrDragMesh.parent) {
+    skrDragMesh.parent.updateWorldMatrix(true, false);
+    skrDragMesh.parent.worldToLocal(skrDragTarget);
+  }
+  skrDragMesh.position.copy(skrDragTarget);
 });
+
+function startSkrLetterDrag(e) {
+  if (!skrDragMeshes.length) return false;
+  skrDragNdc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+  camera.updateMatrixWorld();
+  skrGroup.updateMatrixWorld(true);
+  skrDragRaycaster.setFromCamera(skrDragNdc, camera);
+  const hit = skrDragRaycaster.intersectObjects(skrDragMeshes, false)[0];
+  if (!hit) return false;
+
+  skrDragMesh = hit.object;
+  skrDragPointerId = e.pointerId;
+  camera.getWorldDirection(skrDragNormal);
+  skrDragPlane.setFromNormalAndCoplanarPoint(skrDragNormal, hit.point);
+  skrDragMesh.getWorldPosition(skrDragTarget);
+  skrDragOffset.copy(skrDragTarget).sub(hit.point);
+  document.body.style.cursor = 'grabbing';
+  if (e.target.setPointerCapture && e.pointerId !== undefined) e.target.setPointerCapture(e.pointerId);
+  return true;
+}
+
+function endSkrLetterDrag(e) {
+  if (!skrDragMesh || (skrDragPointerId !== null && e.pointerId !== undefined && e.pointerId !== skrDragPointerId)) return;
+  skrDragMesh = null;
+  skrDragPointerId = null;
+  document.body.style.cursor = '';
+}
+
+window.addEventListener('pointerup', endSkrLetterDrag);
+window.addEventListener('pointercancel', endSkrLetterDrag);
 
 function skrPointerOnTitle() {
   const ray = new THREE.Raycaster();
@@ -1132,11 +1636,12 @@ function skrExplode() {
     .to(fx, { spread: 1, duration: 1.3, ease: 'expo.out', onUpdate: move }, 0)
     .to(fx, { spread: 1.15, duration: 2.6, ease: 'sine.inOut', onUpdate: move }, 1.3)
     .to(fx, { spread: 0, duration: 1.1, ease: 'power3.inOut', onUpdate: move }, 3.9);
-  synthAudio.playDrop();
 }
 
 function skrReset() {
   skrClearBoom();
+  skrDragMesh = null;
+  skrDragPointerId = null;
   gsap.killTweensOf([BG_BLACK, skrFx]);
   BG_BLACK.setHex(0x000000);
   skrFx.clicks = 0;
@@ -1146,6 +1651,7 @@ function skrReset() {
 window.addEventListener('pointerdown', (e) => {
   if (!isInsideSpace || isTransitioning || stageLocked || stage !== 3) return;
   if (e.button !== 0 || (e.target.closest && e.target.closest('button'))) return;
+  if (startSkrLetterDrag(e)) return;
   skrBoost();
 });
 
@@ -1156,9 +1662,11 @@ function loadSkrillex(urls = MODELS.skrillex.urls) {
     url,
     (gltf) => {
       const model = gltf.scene;
+      skrDragMeshes.length = 0;
       model.traverse((o) => {
         if (!o.isMesh) return;
         o.frustumCulled = false;
+        if (o.material.name === 'textRed') skrDragMeshes.push(o);
         // El texto del modelo es negro: el resplandor de atrás se vuelve rojo y se ilumina
         // solo (no depende de las luces) para que las letras se lean sobre el negro.
         const m = o.material;
@@ -1224,7 +1732,7 @@ function placeCamera() {
     const dH = (skrFit.h * 1.35 * 0.5) / tanHalf();
     const dW = (skrFit.w * 1.1 * 0.5) / (tanHalf() * camera.aspect);
     const d = Math.max(dH, dW) * state.skrZoom;
-    camera.position.set(shake.x + smoothMouse.x * skrFit.w * 0.2, shake.y - smoothMouse.y * skrFit.w * 0.11, d);
+    camera.position.set(shake.x + smoothMouse.x * skrFit.w * 0.32, shake.y - smoothMouse.y * skrFit.h * 0.24, d);
     camera.lookAt(0, 0, 0);
     return;
   }
@@ -1312,6 +1820,7 @@ function restoreMarshmello() {
 function resetDuoState() {
   if (duoSwapTl) { duoSwapTl.kill(); duoSwapTl = null; }
   if (duoFinaleTl) { duoFinaleTl.kill(); duoFinaleTl = null; }
+  resetDuoGravity();
   gsap.killTweensOf(state, 'slow,slowDrag,dragX,swapP,bgMix,holdP,duoScale,duoYOff,duoDark,skrPunch,skrZoom');
   state.slow = 0;
   state.slowDrag = 0;
@@ -1331,7 +1840,13 @@ function resetDuoState() {
   duoDrag.active = false;
   duoDrag.moved = false;
   duoBackground.offset.set(0, 0);
-  duoHeads.forEach((h) => { h.p = 0; });
+  duoHeads.forEach((h) => {
+    gsap.killTweensOf(h, 'layoutX,layoutY');
+    h.layoutX = 0;
+    h.layoutY = 0;
+    h.p = 0;
+  });
+  lastDuoLayout = -1;
   layoutDuo();
   duoLastMix = -1;
   duoLastDark = -1;
@@ -1344,7 +1859,7 @@ function startDuoHold(e) {
   duoHold.t0 = performance.now();
   duoHold.x = e.clientX;
   duoHold.y = e.clientY;
-  duoHold.stopRiser = synthAudio.startHoldRiser(CONFIG.holdToContinue);
+  duoHold.stopRiser = null;
 }
 
 function stopDuoHold() {
@@ -1369,13 +1884,13 @@ const FINALE_GROW = 1.35;
 function startFinale() {
   if (stageLocked || duoFinaleTl) return;
   stageLocked = true;
+  resetDuoGravity();
   stopDuoHold();
   duoDrag.active = false;
   duoDrag.moved = false;
   hoveringHelmet = false;
   document.body.style.cursor = '';
   gsap.to(duoHud, { autoAlpha: 0, duration: 0.3, overwrite: true });
-  synthAudio.playDrop();
 
   const down = -(duoFit.h * 2.2);
   duoFinaleTl = gsap.timeline({
@@ -1395,11 +1910,22 @@ function startFinale() {
 }
 
 function showSkrillexScene() {
+  stopSceneTrack();
+  dom.marshmelloSongHint.hidden = true;
+  dom.daftPunkSongHint.hidden = true;
+  dom.skrillexSongHint.hidden = false;
   stage = 3;
+  document.body.classList.toggle('disco-skrillex', discoModeActive);
+  skrGroup.position.set(0, 0, 0);
+  skrGroup.rotation.set(0, 0, 0);
+  skrDragMesh = null;
+  skrDragPointerId = null;
+  playSkrillexTrack('1', true);
   setSceneRhythm(3);
   duoGroup.visible = false;
   duoGlowL.visible = false;
   duoGlowR.visible = false;
+  duoGlitterLayer.replaceChildren();
   scene.background = BG_BLACK;
   scene.environment = studioEnv;
   if ('environmentIntensity' in scene) scene.environmentIntensity = 0.35;
@@ -1451,8 +1977,6 @@ function pressSwap() {
     b.fromX = swap.x[1]; b.toX = swap.x[0];
   }
   swap.target = Math.min(swap.target + 1, Math.floor(swap.phase) + 3);
-  synthAudio.playPing(180 + 500 * (1 - interval / 1.6));
-
   if (duoSwapTl) duoSwapTl.kill();
   duoSwapTl = gsap.to(swap, {
     phase: swap.target,
@@ -1476,7 +2000,13 @@ function releaseDrag() {
 }
 
 function showDuoScene() {
+  stopSceneTrack();
+  dom.marshmelloSongHint.hidden = true;
+  dom.daftPunkSongHint.hidden = false;
+  dom.skrillexSongHint.hidden = true;
   stage = 2;
+  document.body.classList.remove('disco-skrillex');
+  playDaftPunkTrack('1', true);
   setSceneRhythm(2);
   helmetPivot.visible = false;
   glowLeft.visible = false;
@@ -1485,6 +2015,18 @@ function showDuoScene() {
   duoGlowL.visible = true;
   duoGlowR.visible = true;
   resetDuoState();
+  duoPaletteIndex = 0;
+  const initialPalette = DUO_PALETTES[duoPaletteIndex];
+  DUO.blue.set(initialPalette.blue);
+  DUO.red.set(initialPalette.red);
+  DUO.blueDeep.set(initialPalette.blueDeep);
+  DUO.redDeep.set(initialPalette.redDeep);
+  DUO.mid.set(initialPalette.mid);
+  DUO.blueLight.set(initialPalette.blueLight);
+  DUO.redLight.set(initialPalette.redLight);
+  goldMat.color.copy(DUO.blue);
+  silverMat.color.copy(DUO.red);
+  duoGlitterLayer.replaceChildren();
   drawDuoBackground(0);
   duoLastMix = 0;
   duoLastDark = 0;
@@ -1502,6 +2044,11 @@ function showDuoScene() {
 }
 
 function showHelmetScene() {
+  setDiscoMode(false);
+  stopSceneTrack();
+  dom.marshmelloSongHint.hidden = false;
+  dom.daftPunkSongHint.hidden = true;
+  dom.skrillexSongHint.hidden = true;
   stage = 1;
   helmetPivot.visible = true;
   glowLeft.visible = true;
@@ -1509,6 +2056,7 @@ function showHelmetScene() {
   duoGroup.visible = false;
   duoGlowL.visible = false;
   duoGlowR.visible = false;
+  duoGlitterLayer.replaceChildren();
   resetDuoState();
   skrGroup.visible = false;
   skrReset();
@@ -1530,24 +2078,60 @@ function showHelmetScene() {
  * ------------------------------------------------------------------ */
 const raycaster = new THREE.Raycaster();
 const pointerNdc = new THREE.Vector2();
+const duoPickCenter = new THREE.Vector3();
+const duoPickProjection = new THREE.Vector3();
+const duoPickScale = new THREE.Vector3();
+
+function pickDuoHeadAtPointer(e) {
+  camera.updateMatrixWorld();
+  duoGroup.updateMatrixWorld(true);
+  let bestIndex = -1;
+  let bestRatio = Infinity;
+  const fovScale = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+
+  duoHeads.forEach((head, index) => {
+    head.pivot.getWorldPosition(duoPickCenter);
+    duoPickProjection.copy(duoPickCenter).project(camera);
+    head.pivot.getWorldScale(duoPickScale);
+    const distance = Math.max(0.1, camera.position.distanceTo(duoPickCenter));
+    const radius = Math.max(
+      52,
+      (duoFit.h * duoPickScale.y * window.innerHeight / (fovScale * distance)) * 0.72
+    );
+    const screenX = (duoPickProjection.x + 1) * window.innerWidth * 0.5;
+    const screenY = (1 - duoPickProjection.y) * window.innerHeight * 0.5;
+    const ratio = Math.hypot(e.clientX - screenX, e.clientY - screenY) / radius;
+    if (ratio <= 1 && ratio < bestRatio) {
+      bestIndex = index;
+      bestRatio = ratio;
+    }
+  });
+
+  return bestIndex;
+}
 
 function pickHelmet(e) {
   if (!isInsideSpace || isTransitioning || stageLocked) return false;
   if (stage === 3) return false; // escena 4: sin interacción con el casco
   if (stage === 1 && !helmetReady) return false;
   if (stage === 2 && !duoReady) return false;
-  if (e.target.closest && e.target.closest('button')) return false;
+  if (e.target.closest && e.target.closest('button')) {
+    duoHoveredHead = -1;
+    return false;
+  }
   pointerNdc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(pointerNdc, camera);
-  const target = stage === 2 ? duoGroup : helmetPivot;
-  return raycaster.intersectObject(target, true).length > 0;
+  if (stage === 2) {
+    duoHoveredHead = pickDuoHeadAtPointer(e);
+    return duoHoveredHead !== -1;
+  }
+
+  duoHoveredHead = -1;
+  return raycaster.intersectObject(helmetPivot, true).length > 0;
 }
 
 function triggerDrop() {
   if (!isInsideSpace || isTransitioning || stageLocked) return;
-  synthAudio.playDrop();
-  synthAudio.setCutoff(9000, 0.05);
-  gsap.delayedCall(1.2, () => synthAudio.setCutoff(CONFIG.cutoffSpace, 0.4));
 
   gsap.killTweensOf(state, 'dropBoost,dropPunch');
   gsap.fromTo(state, { dropBoost: 1 }, { dropBoost: 0, duration: 1.8, ease: 'power2.out' });
@@ -1571,7 +2155,6 @@ function completeTransformation() {
     .to(dom.sceneWipe, { opacity: 1, duration: 0.35, ease: 'power1.in' }, 1.5)
     .add(() => {
       showDuoScene();
-      synthAudio.setCutoff(CONFIG.cutoffSpace, 0.2);
     }, 1.85)
     .to(dom.sceneWipe, { opacity: 0, duration: 0.9, ease: 'power2.out' }, 1.95)
     .to(state, { duoZoom: 1, duration: 2.2, ease: 'expo.out' }, 1.95)
@@ -1582,16 +2165,115 @@ function completeTransformation() {
 window.addEventListener('pointerdown', (e) => {
   if (!isInsideSpace || isTransitioning || stageLocked || stage !== 2 || !duoReady) return;
   if (e.target.closest && e.target.closest('button')) return;
+  if (e.button !== 0 || duoSwapping) return;
+  if (duoGravity.active && beginGravityDrag(e)) return;
+
   duoDrag.active = true;
   duoDrag.moved = false;
+  duoDrag.mode = 'hold';
+  duoDrag.head = -1;
   duoDrag.startX = e.clientX;
+  duoDrag.startY = e.clientY;
+  duoDrag.pointerId = e.pointerId;
   if (!duoSwapping) startDuoHold(e); // mantener presionado → escena 4
 });
 
-function endDrag() {
+function pointOnDuoPlane(e, target) {
+  camera.updateMatrixWorld();
+  pointerNdc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pointerNdc, camera);
+  return raycaster.ray.intersectPlane(aimPlane, target);
+}
+
+function beginGravityDrag(e) {
+  if (!pickHelmet(e) || duoHoveredHead < 0) return false;
+  if (!pointOnDuoPlane(e, duoDragPoint)) return false;
+
+  const index = duoHoveredHead;
+  const head = duoHeads[index];
+  const baseX = head.fromX + (head.toX - head.fromX) * head.p;
+  const baseY = Math.sin(duoClock * 0.9 + index * 1.7) * 0.12 + state.duoYOff + head.layoutY;
+  duoDrag.active = true;
+  duoDrag.moved = false;
+  duoDrag.mode = 'gravity';
+  duoDrag.head = index;
+  duoDrag.pointerId = e.pointerId;
+  duoDrag.startX = e.clientX;
+  duoDrag.startY = e.clientY;
+  duoDrag.offsetX = baseX + head.layoutX + head.gravityX - duoDragPoint.x;
+  duoDrag.offsetY = baseY + head.gravityY - duoDragPoint.y;
+  duoDrag.lastX = head.gravityX;
+  duoDrag.lastY = head.gravityY;
+  duoDrag.lastTime = performance.now();
+  head.gravityVX = 0;
+  head.gravityVY = 0;
+  document.body.style.cursor = 'grabbing';
+  if (e.target.setPointerCapture && e.pointerId !== undefined) e.target.setPointerCapture(e.pointerId);
+  return true;
+}
+
+function moveGravityDrag(e) {
+  const head = duoHeads[duoDrag.head];
+  if (!head || !pointOnDuoPlane(e, duoDragPoint)) return;
+
+  const index = duoDrag.head;
+  const baseX = head.fromX + (head.toX - head.fromX) * head.p;
+  const baseY = Math.sin(duoClock * 0.9 + index * 1.7) * 0.12 + state.duoYOff + head.layoutY;
+  const carryRange = Math.max(duoFit.h * 1.5, duoFit.w * 0.75);
+  const nextX = clamp(duoDragPoint.x + duoDrag.offsetX - baseX - head.layoutX, -carryRange, carryRange);
+  const nextY = clamp(
+    duoDragPoint.y + duoDrag.offsetY - baseY,
+    -duoFit.h * 1.15,
+    duoFit.h * 1.8
+  );
+  const now = performance.now();
+  const elapsed = Math.max(0.008, (now - duoDrag.lastTime) / 1000);
+  const maxSpeed = duoFit.h * 9;
+
+  head.gravityVX = clamp((nextX - duoDrag.lastX) / elapsed, -maxSpeed, maxSpeed);
+  head.gravityVY = clamp((nextY - duoDrag.lastY) / elapsed, -maxSpeed, maxSpeed);
+  head.gravityX = nextX;
+  head.gravityY = nextY;
+  duoDrag.lastX = nextX;
+  duoDrag.lastY = nextY;
+  duoDrag.lastTime = now;
+  if (Math.hypot(e.clientX - duoDrag.startX, e.clientY - duoDrag.startY) > 3) duoDrag.moved = true;
+}
+
+function endDrag(e) {
+  if (!duoDrag.active) {
+    cancelDuoHold();
+    return;
+  }
+  if (duoDrag.pointerId !== null && e.pointerId !== undefined && e.pointerId !== duoDrag.pointerId) return;
+
+  if (duoDrag.mode === 'gravity') {
+    const head = duoHeads[duoDrag.head];
+    if (e.type === 'pointercancel') {
+      if (head) {
+        head.gravityVX = 0;
+        head.gravityVY = 0;
+      }
+      duoDrag.moved = false;
+    } else if (head) {
+      const releaseDelay = Math.max(0, (performance.now() - duoDrag.lastTime) / 1000);
+      const retainedMomentum = Math.exp(-releaseDelay * 8);
+      head.gravityVX *= retainedMomentum;
+      head.gravityVY *= retainedMomentum;
+    }
+    duoDrag.active = false;
+    duoDrag.mode = null;
+    duoDrag.head = -1;
+    duoDrag.pointerId = null;
+    document.body.style.cursor = duoHoveredHead >= 0 ? 'pointer' : '';
+    return;
+  }
+
   cancelDuoHold();
   if (!duoDrag.active) return;
   duoDrag.active = false;
+  duoDrag.mode = null;
+  duoDrag.pointerId = null;
   releaseDrag();
 }
 window.addEventListener('pointerup', endDrag);
@@ -1600,6 +2282,8 @@ window.addEventListener('pointercancel', endDrag);
 window.addEventListener('pointermove', (e) => {
   mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
   mouse.y = (e.clientY / window.innerHeight) * 2 - 1;
+  if (duoDrag.active && duoDrag.mode === 'gravity') moveGravityDrag(e);
+  else if (duoDrag.active && Math.hypot(e.clientX - duoDrag.startX, e.clientY - duoDrag.startY) > 3) duoDrag.moved = true;
 
   // Clic sostenido + arrastre horizontal en la escena 3
   // Si el cursor se mueve mucho, deja de contar el clic sostenido
@@ -1609,7 +2293,9 @@ window.addEventListener('pointermove', (e) => {
   if (holdTween && Math.hypot(e.clientX - holdStartPos.x, e.clientY - holdStartPos.y) > 24) cancelHold();
 
   const hit = pickHelmet(e);
-  if (hit !== hoveringHelmet) {
+  if (duoDrag.active && duoDrag.mode === 'gravity') {
+    document.body.style.cursor = 'grabbing';
+  } else if (hit !== hoveringHelmet) {
     hoveringHelmet = hit;
     gsap.to(state, { hover: hit ? 1 : 0, duration: 0.25, ease: 'power2.out' });
     document.body.style.cursor = hit ? 'pointer' : '';
@@ -1670,22 +2356,24 @@ enterTimeline
 function enterScene() {
   if (isInsideSpace || isTransitioning) return;
   isTransitioning = true;
-  synthAudio.prime();
   setSceneRhythm(1);
-  if (!userMuted) synthAudio.start();
-  synthAudio.setCutoff(CONFIG.cutoffSpace, 0.6);
+  playMarshmelloTrack('1', true);
   enterTimeline.play();
 }
 
 function backToCard() {
   if (!isInsideSpace || isTransitioning || stageLocked) return;
+  setDiscoMode(false);
+  stopSceneTrack();
+  dom.marshmelloSongHint.hidden = true;
+  dom.daftPunkSongHint.hidden = true;
+  dom.skrillexSongHint.hidden = true;
   isInsideSpace = false;
   isTransitioning = true;
   hoveringHelmet = false;
   state.hover = 0;
   document.body.style.cursor = '';
   dom.audioToggleButton.hidden = true;
-  synthAudio.setCutoff(CONFIG.cutoffCard, 0.5);
   setSceneRhythm(0);
 
   const goBack = () => enterTimeline.reverse();
@@ -1721,7 +2409,6 @@ function renderHold() {
 
 function startHold() {
   if (holdTween || isInsideSpace || isTransitioning || state.intro < 0.95) return;
-  synthAudio.prime(); // el gesto del usuario desbloquea el audio
   gsap.killTweensOf(state, 'hold');
   holdTween = gsap.to(state, {
     hold: 1,
@@ -1794,13 +2481,34 @@ window.addEventListener('keydown', (e) => {
 
   // Escenas 2 y 3
   if (!isInsideSpace || isTransitioning) return;
+  const trackKey = /^(?:Digit|Numpad)([1-3])$/.exec(e.code)?.[1]
+    || (/^[1-3]$/.test(k) ? k : '');
+  if (trackKey && !e.repeat && selectSceneTrack(trackKey)) {
+    e.preventDefault();
+    return;
+  }
+
   if (k === ' ') {
     e.preventDefault();
     if (!e.repeat) triggerDrop();
+  } else if (k === 'a' && stage === 2) {
+    e.preventDefault();
+    if (!e.repeat) toggleDuoGravity();
+  } else if (k === 'y' && stage === 2) {
+    if (!e.repeat) shuffleDuoPositions();
+  } else if (k === 'v' && stage === 3) {
+    if (!e.repeat) skrLetterBeat();
   } else if (k === 'c') {
+    if (!e.repeat) accelerateRhythm();
+  } else if (k === 'z') {
     if (!e.repeat) slowRhythm();
-  } else if (k === 'x' && stage === 3) {
-    if (!e.repeat) slideRhythm(1.25);
+  } else if (k === 'x') {
+    if (!e.repeat) setHeldDistortion(true);
+  } else if (k === 'q' && (stage === 2 || stage === 3)) {
+    e.preventDefault();
+    if (!e.repeat) setDiscoMode(!discoModeActive);
+  } else if (k === 't' && stage === 2) {
+    if (!e.repeat) cycleDuoPalette();
   } else if (k === 't' && stage === 3) {
     if (!e.repeat) skrExplode();
   } else if (k === 'm') {
@@ -1825,8 +2533,10 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('keyup', (e) => {
   const k = e.key.toLowerCase();
+  if (k === 'x') setHeldDistortion(false);
   if ((k === 'enter' || k === ' ') && holdTween) cancelHold();
 });
+window.addEventListener('blur', () => setHeldDistortion(false));
 
 function updateIntro(dt) {
   state.intro += (state.introTarget - state.intro) * (1 - Math.exp(-dt * 8));
@@ -1866,11 +2576,12 @@ function updateIntro(dt) {
  * ------------------------------------------------------------------ */
 function updateSpace(time, dt) {
   const pulse = synthAudio.beatPulse(time);
+  const rhythmScale = clamp(tempoCtl.bpm / (SCENE_BPM[stage] || CONFIG.bpm), 0.35, 1.8);
 
   // Cámara lenta (escena 3): todo el seguimiento / parallax se vuelve más lento
   const slow = stage === 2 ? Math.max(state.slow, state.slowDrag) : 0;
   const slowF = 1 - 0.85 * slow;
-  const k = 1 - Math.exp(-dt * 5 * slowF);
+  const k = 1 - Math.exp(-dt * 5 * slowF * rhythmScale);
 
   smoothMouse.x += (mouse.x - smoothMouse.x) * k;
   smoothMouse.y += (mouse.y - smoothMouse.y) * k;
@@ -1896,7 +2607,7 @@ function updateSpace(time, dt) {
       ? 0.9 + 0.9 * pulse + 1.2 * state.hover + 1.6 * state.flash + 2.2 * state.dropBoost + 2.2 * state.charge
       : 0;
 
-    const orbit = time * 0.45;
+    const orbit = time * 0.45 * rhythmScale;
     const boost = 1 + pulse * 0.8 + state.dropBoost * 3 + state.charge * 1.5;
     lightA.position.set(Math.cos(orbit) * 9, Math.sin(orbit * 0.7) * 3 + faceFit.cy, 6 + Math.sin(orbit) * 3);
     lightB.position.set(Math.cos(orbit + Math.PI) * 9, Math.sin(orbit * 0.7 + 2) * 3 + faceFit.cy, 6 + Math.cos(orbit) * 3);
@@ -1911,14 +2622,31 @@ function updateSpace(time, dt) {
 
   // ---- Escena 4: Skrillex ----
   if (stage === 3) {
-    if (skrMixer) skrMixer.update(dt * skrFx.speed);
-    // Parallax brusco: en esta escena el seguimiento del mouse es mucho más rápido
-    const quick = 1 - Math.exp(-dt * 10);
+    const discoBeat = discoModeActive ? Math.pow(pulse, 1.15) : 0;
+    if (skrMixer) skrMixer.update(dt * skrFx.speed * rhythmScale * (1 + discoBeat * 2.2));
+    const quick = 1 - Math.exp(-dt * 14);
     smoothMouse.x += (mouse.x - smoothMouse.x) * quick;
     smoothMouse.y += (mouse.y - smoothMouse.y) * quick;
-    skrGroup.scale.setScalar(state.skrPunch * (1 + 0.01 * pulse));
-    skrGroup.rotation.y += (smoothMouse.x * 0.28 - skrGroup.rotation.y) * k;
-    skrGroup.rotation.x += (smoothMouse.y * 0.18 - skrGroup.rotation.x) * k;
+    const beatNumber = Math.floor(time * tempoCtl.bpm / 60);
+    if (discoModeActive) {
+      const hue = (skrFx.hue + beatNumber * 0.173 + discoBeat * 0.12) % 1;
+      BG_BLACK.setHSL(hue, 1, 0.08 + discoBeat * 0.16);
+      document.body.style.setProperty('--skr-disco-hue', `${(hue * 360).toFixed(1)}deg`);
+      document.body.style.setProperty('--skr-disco-saturation', (3.2 + discoBeat * 2.2).toFixed(2));
+    }
+
+    const drift = discoBeat;
+    const targetX = smoothMouse.x * skrFit.w * 0.1 + Math.sin(time * 17) * skrFit.w * 0.045 * drift;
+    const targetY = -smoothMouse.y * skrFit.h * 0.12 + Math.cos(time * 21) * skrFit.h * 0.04 * drift;
+    skrGroup.position.x += (targetX - skrGroup.position.x) * quick;
+    skrGroup.position.y += (targetY - skrGroup.position.y) * quick;
+    skrGroup.scale.setScalar(state.skrPunch * (1 + 0.01 * pulse + discoBeat * 0.42));
+    const targetRotY = smoothMouse.x * 0.72 + Math.sin(time * 9) * 0.4 * drift;
+    const targetRotX = smoothMouse.y * 0.52 + Math.cos(time * 13) * 0.28 * drift;
+    const targetRotZ = Math.sin(time * 15) * 0.2 * drift;
+    skrGroup.rotation.y += (targetRotY - skrGroup.rotation.y) * quick;
+    skrGroup.rotation.x += (targetRotX - skrGroup.rotation.x) * quick;
+    skrGroup.rotation.z += (targetRotZ - skrGroup.rotation.z) * quick;
 
     const boost = 1 + pulse * 0.6 + state.dropBoost * 3;
     lightA.position.set(-12, 5, 14);
@@ -1929,7 +2657,7 @@ function updateSpace(time, dt) {
   }
 
   // ---- Escena 3 ----
-  duoClock += dt * slowF;
+  duoClock += dt * slowF * rhythmScale;
 
   // Clic sostenido: progreso, y al llegar a los segundos indicados empieza el final
   if (duoHold.active) {
@@ -1967,6 +2695,7 @@ function updateSpace(time, dt) {
   const aimDist = duoFit.h * 1.1;
 
   const depth = duoFit.h * 0.35;
+  const discoBeat = discoModeActive ? Math.pow(pulse, 1.25) : 0;
   duoPivots.forEach((pivot, i) => {
     const h = duoHeads[i];
 
@@ -1975,22 +2704,62 @@ function updateSpace(time, dt) {
     const goingRight = h.toX > h.fromX;
     const arc = Math.sin(Math.PI * h.p);
     const z = arc * depth * (goingRight ? duoSwapDir : -duoSwapDir);
-    pivot.position.x = x;
+    const floatY = Math.sin(duoClock * 0.9 + i * 1.7) * 0.12 + state.duoYOff;
+
+    const isDragged = duoDrag.active && duoDrag.mode === 'gravity' && duoDrag.head === i;
+    if (duoGravity.active && !isDragged) {
+      h.gravityVY = Math.max(h.gravityVY - duoFit.h * 12.5 * dt, -duoFit.h * 7.5);
+      if (duoHoveredHead === i && duoDrag.mode !== 'gravity') {
+        const headX = x + h.gravityX;
+        const pushDirection = Math.sign(headX - aimPoint.x) || (i === 0 ? -1 : 1);
+        h.gravityVX += pushDirection * duoFit.h * 3.2 * dt;
+        h.gravityVY += duoFit.h * 0.5 * dt;
+      }
+
+      h.gravityVX *= Math.exp(-3.2 * dt);
+      const carryRange = Math.max(duoFit.h * 1.5, duoFit.w * 0.75);
+      h.gravityX = clamp(h.gravityX + h.gravityVX * dt, -carryRange, carryRange);
+      h.gravityY += h.gravityVY * dt;
+      const floorY = -duoFit.h * 0.85 - h.layoutY;
+      if (h.gravityY < floorY) {
+        const impactSpeed = Math.abs(h.gravityVY);
+        h.gravityY = floorY;
+        if (impactSpeed > duoFit.h * 0.4) {
+          h.impact = Math.max(h.impact, clamp(impactSpeed / (duoFit.h * 8), 0, 1));
+          h.gravityVY = -h.gravityVY * 0.025;
+        } else {
+          h.gravityVY = 0;
+        }
+        h.gravityVX *= 0.42;
+      }
+    }
+    h.impact *= Math.exp(-6 * dt);
+
+    const gravityBlend = duoGravity.blend;
+    pivot.position.x = x + h.layoutX + h.gravityX * gravityBlend;
     pivot.position.z = z;
-    pivot.position.y = Math.sin(duoClock * 0.9 + i * 1.7) * 0.12 + state.duoYOff; // flotan; al final caen
+    pivot.position.y = floatY + h.layoutY + h.gravityY * gravityBlend + duoFit.h * 0.75 * discoBeat;
 
     // Cada cabeza gira hacia el cursor (con límites para que no se den la vuelta)
     const spin = arc * 0.4 * (goingRight ? -1 : 1);
-    const lookY = clamp(Math.atan2(aimPoint.x - x, aimDist), -0.8, 0.8);
+    const lookY = clamp(Math.atan2(aimPoint.x - pivot.position.x, aimDist), -0.8, 0.8);
     const lookX = clamp(Math.atan2(aimPoint.y - pivot.position.y, aimDist), -0.5, 0.5);
     const targetY = lookY + keyRot.y + state.dragX * 0.3 + spin;
     const targetX = -lookX + keyRot.x; // cursor arriba → la cabeza mira hacia arriba
     pivot.rotation.y += (targetY - pivot.rotation.y) * k;
     pivot.rotation.x += (targetX - pivot.rotation.x) * k;
+    const tilt = duoGravity.active ? clamp(h.gravityVX / (duoFit.h * 3), -0.3, 0.3) : 0;
+    pivot.rotation.z += (tilt - pivot.rotation.z) * k;
 
     const s = state.dropPunch * state.duoScale * (1 + 0.015 * pulse) * (1 + 0.015 * state.hover)
       * (1 + state.holdP * 0.03 * Math.sin(time * 45)); // vibran mientras se mantiene presionado
-    pivot.scale.setScalar(s);
+    const bounceWidth = 1 - discoBeat * 0.28;
+    const bounceHeight = 1 + discoBeat * 0.85;
+    pivot.scale.set(
+      s * bounceWidth * (1 + h.impact * 0.12),
+      s * bounceHeight * (1 - h.impact * 0.2),
+      s * bounceWidth * (1 + h.impact * 0.12)
+    );
   });
 
   const boost = 1 + pulse * 0.9 + state.dropBoost * 3 + state.flash * 1.5 + state.holdP * 2;
