@@ -132,7 +132,6 @@ const dom = {
 
 const holdFill = dom.holdProgress.querySelector('span');
 
-// Textos que se quitan de la portada
 const REMOVE_TEXTS = ['ahora cambiamos de planes', 'el arte de mezclar', 'la noche comienza cuando la aguja toca el primer beat'];
 const plain = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z ]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
 document.querySelectorAll('#card-intro-layer :is(h1, h2, h3, h4, p, span, small)').forEach((el) => {
@@ -242,7 +241,7 @@ class SynthAudioEngine {
     tick();
   }
 
-  /* ---- Instrumentos ---- */
+  // Instrumentos
   kick(now, vol = 0.95) {
     this.tone(now, 'sine', 140, 0.22, vol, 38);
   }
@@ -1564,12 +1563,10 @@ function completeTransformation() {
   gsap.to(state, { hover: 0, duration: 0.2 });
 
   invertMarshmello();
-  synthAudio.playDrop();
   gsap.fromTo(dom.dropFlash, { opacity: 1 }, { opacity: 0, duration: 1, ease: 'power2.out' });
 
   const tl = gsap.timeline({ delay: 0.9 });
-  tl.add(() => synthAudio.playRiser(1.8), 0)
-    .to(state, { grow: 3, duration: 1.8, ease: 'power3.in' }, 0)
+  tl.to(state, { grow: 3, duration: 1.8, ease: 'power3.in' }, 0)
     .to(state, { charge: 1.4, duration: 1.8, ease: 'power2.in' }, 0)
     .to(dom.sceneWipe, { opacity: 1, duration: 0.35, ease: 'power1.in' }, 1.5)
     .add(() => {
