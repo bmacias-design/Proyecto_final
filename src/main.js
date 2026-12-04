@@ -11,7 +11,7 @@ const CONFIG = {
   bpm: 132,
   cutoffCard: 340,
   cutoffSpace: 3400,
-  holdSeconds: 1.3,
+  holdSeconds: 2.4, // segundos manteniendo presionado en la portada (los destellos aumentan en ese tiempo)
   fov: 48,
   fill: 0.95, // escena 2: 1 = la cara del casco llena justo el alto de la pantalla
   clicksToFlip: 30, // clics sobre Marshmello para pasar a la escena 3
@@ -196,6 +196,84 @@ document.body.appendChild(duoHud);
 gsap.set(duoHud, { autoAlpha: 0 });
 const duoHoldBar = duoHud.querySelector('#duo-hold');
 const duoHoldFill = duoHoldBar.querySelector('span');
+
+/* ------------------------------------------------------------------ *
+ *  DESTELLOS DE COLORES (transición escena 1 → 2)
+ *  Mientras se mantiene presionado aparecen destellos de luz de distintos
+ *  colores por toda la pantalla: cada vez más seguidos, más grandes y más
+ *  rápidos. Al completar, un pequeño flash y aparece Marshmello.
+ * ------------------------------------------------------------------ */
+const FLARE_COLORS = ['#ffd6e8', '#c9f0ff', '#fff4c2', '#e2d4ff', '#d0ffe3', '#ffddc2']; // pasteles
+const FLARE_MAX = 260;
+const FLARE_PASTEL_CHANCE = 0.22; // el resto son blancos
+
+const holdDim = document.createElement('div');
+holdDim.id = 'hold-dim';
+holdDim.setAttribute('aria-hidden', 'true');
+document.body.appendChild(holdDim);
+
+const flareLayer = document.createElement('div');
+flareLayer.id = 'hold-flares';
+flareLayer.setAttribute('aria-hidden', 'true');
+document.body.appendChild(flareLayer);
+
+const holdFlash = document.createElement('div');
+holdFlash.id = 'hold-flash';
+holdFlash.setAttribute('aria-hidden', 'true');
+document.body.appendChild(holdFlash);
+
+let flareAccum = 0;
+let flareLastTime = 0;
+let flareColorIndex = Math.floor(Math.random() * FLARE_COLORS.length);
+
+function spawnFlare(p) {
+  if (flareLayer.childElementCount >= FLARE_MAX) return;
+
+  const el = document.createElement('div');
+  el.className = 'hold-flare';
+  // Casi todos blancos (como flashes de cámaras); algunos pastel
+  const color = Math.random() < FLARE_PASTEL_CHANCE
+    ? FLARE_COLORS[Math.floor(Math.random() * FLARE_COLORS.length)]
+    : '#ffffff';
+  const size = 22 + Math.random() * (50 + 150 * p) * (Math.random() < 0.15 ? 1.6 : 1);
+  el.style.setProperty('--flare-color', color);
+  el.style.setProperty('--flare-size', `${size}px`);
+  el.style.left = `${Math.random() * 100}%`;
+  el.style.top = `${Math.random() * 100}%`;
+  flareLayer.appendChild(el);
+
+  // Paparazzi: aparece de golpe, brilla un instante y se va muy rápido
+  const life = 0.12 + Math.random() * 0.2 - 0.06 * p;
+  const tl = gsap.timeline({ onComplete: () => el.remove() });
+  tl.fromTo(
+    el,
+    { opacity: 0, scale: 0.4, rotation: -30 + Math.random() * 60 },
+    { opacity: 1, scale: 1.05, duration: 0.025, ease: 'none' }
+  ).to(el, { opacity: 0, scale: 0.7, duration: Math.max(0.08, life), ease: 'power3.out' });
+}
+
+function updateFlares() {
+  const now = performance.now();
+  const dt = Math.min(0.1, (now - flareLastTime) / 1000);
+  flareLastTime = now;
+  const p = state.hold;
+  holdDim.style.opacity = String(0.62 * Math.min(1, p * 3)); // la pantalla se oscurece para que los flashes brillen
+  const perSecond = 8 + 150 * Math.pow(p, 1.4); // muchos más destellos, cada vez más
+  flareAccum += perSecond * dt;
+  while (flareAccum >= 1) {
+    flareAccum -= 1;
+    spawnFlare(p);
+  }
+}
+
+// Pequeño flash al llegar: se enciende rápido, y al apagarse ya se ve Marshmello
+function holdCompleteFlash() {
+  gsap.killTweensOf(holdFlash);
+  gsap.to(holdDim, { opacity: 0, duration: 0.9, ease: 'power2.inOut' });
+  gsap.timeline()
+    .fromTo(holdFlash, { opacity: 0 }, { opacity: 1, duration: 0.1, ease: 'power2.out' })
+    .to(holdFlash, { opacity: 0, duration: 0.8, ease: 'power2.inOut' });
+}
 
 // Cuando aparece el texto, la carta se desplaza a la izquierda y el texto queda a su derecha.
 // textY es un porcentaje (yPercent de GSAP) para centrar el texto verticalmente.
@@ -1802,7 +1880,7 @@ function invertMarshmello() {
   tweenColor(lightB.color, COLORS.red, 0.9);
   tweenColor(glowLeft.material.color, COLORS.red, 0.9);
   tweenColor(glowRight.material.color, COLORS.red, 0.9);
-  tweenColor(BG_DARK, 0x1a0305, 0.9);
+  tweenColor(BG_DARK, 0xff0000, 0.9);
 }
 
 function restoreMarshmello() {
@@ -2401,6 +2479,7 @@ dom.backBtn.addEventListener('click', (e) => {
 
 /* ------------------------------------------------------------------ *
  *  PORTADA: scroll → punto gris crece → carta → mantener presionado
+ *  (al mantener presionado salen destellos de colores, cada vez más)
  * ------------------------------------------------------------------ */
 function renderHold() {
   holdFill.style.transform = `scaleX(${state.hold})`;
@@ -2410,14 +2489,21 @@ function renderHold() {
 function startHold() {
   if (holdTween || isInsideSpace || isTransitioning || state.intro < 0.95) return;
   gsap.killTweensOf(state, 'hold');
+  gsap.killTweensOf(holdDim);
+  flareAccum = 0;
+  flareLastTime = performance.now();
   holdTween = gsap.to(state, {
     hold: 1,
     duration: CONFIG.holdSeconds,
     ease: 'power1.in',
-    onUpdate: renderHold,
+    onUpdate: () => {
+      renderHold();
+      updateFlares(); // más destellos conforme avanza el tiempo
+    },
     onComplete: () => {
       holdTween = null;
-      enterScene();
+      holdCompleteFlash(); // pequeño flash...
+      enterScene(); // ...y aparece Marshmello
     }
   });
 }
@@ -2426,6 +2512,7 @@ function cancelHold() {
   if (!holdTween) return;
   holdTween.kill();
   holdTween = null;
+  gsap.to(holdDim, { opacity: 0, duration: 0.4, ease: 'power2.out' });
   gsap.to(state, { hold: 0, duration: 0.35, ease: 'power2.out', onUpdate: renderHold });
 }
 

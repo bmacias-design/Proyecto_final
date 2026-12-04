@@ -103,19 +103,18 @@
         aria-label="Mantén presionado en cualquier parte para entrar a la escena"
       >
         <span class="hold-enter-label">Ahora cambiamos de planes</span>
-        <span
-          id="hold-progress"
-          role="progressbar"
-          aria-label="Progreso para entrar"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="0"
-        >
+        <span id="hold-progress" aria-hidden="true">
           <span></span>
         </span>
       </button>
     </div>
   </section>
+
+  <div id="party-burst" aria-hidden="true">
+    <div class="party-splash"></div>
+    <div class="party-burst-flash"></div>
+    <div class="party-burst-sparks"></div>
+  </div>
 
   <!-- Controles de escenas 2, 3 y 4 -->
   <section id="space-ui-layer" class="fixed inset-0 z-20 pointer-events-none opacity-0">
